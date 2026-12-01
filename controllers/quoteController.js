@@ -84,7 +84,9 @@ const getFilteredQuotesList = async (req) => {
     installation_date: "quote_tbl.installation_date",
     created_at: "quote_tbl.created_at",
     customer_name: "quote_tbl.fname",
-    total: "quote_tbl.main_total",
+    discount: "COALESCE(CAST(NULLIF(quote_tbl.discount_percentage, '') AS DECIMAL(10,4)), 0)",
+    discount_percentage: "COALESCE(CAST(NULLIF(quote_tbl.discount_percentage, '') AS DECIMAL(10,4)), 0)",
+    total: "COALESCE(CAST(NULLIF(quote_tbl.main_total, '') AS DECIMAL(10,2)), 0)",
   };
 
   // Select only necessary slim columns (no heavy blobs)
@@ -92,6 +94,7 @@ const getFilteredQuotesList = async (req) => {
     SELECT
       quote_tbl.quote_id, quote_tbl.quote_no, quote_tbl.user_id, quote_tbl.fname, quote_tbl.lname, quote_tbl.email, quote_tbl.phone,
       quote_tbl.address, quote_tbl.city, quote_tbl.state, quote_tbl.country, quote_tbl.post_code,
+      quote_tbl.discount_percentage,
       quote_tbl.main_total, quote_tbl.status, quote_tbl.created_at,
       quote_tbl.installation_date, quote_tbl.installer_id, quote_tbl.invoice_date,
       quote_tbl.sanction_reason, quote_tbl.sanction_notes, quote_tbl.followup_date,
@@ -153,9 +156,11 @@ const getFilteredQuotesList = async (req) => {
 
   if (sort_by === "installation_date") {
     // Push NULLs (Not Scheduled) to the bottom regardless of sort direction
-    query += ` ORDER BY ${resolvedCol} IS NULL, ${resolvedCol} ${resolvedDir}`;
-  } else {
+    query += ` ORDER BY ${resolvedCol} IS NULL, ${resolvedCol} ${resolvedDir}, quote_tbl.quote_id DESC`;
+  } else if (sort_by === "quote_id") {
     query += ` ORDER BY ${resolvedCol} ${resolvedDir}`;
+  } else {
+    query += ` ORDER BY ${resolvedCol} ${resolvedDir}, quote_tbl.quote_id DESC`;
   }
 
   const [quotes] = await pool.query(query, params);
@@ -278,7 +283,7 @@ export const add_quote_process = async (req, res) => {
       product_data, custom_product_data,
       total_controller_price, total_feet_price,
       discount_percentage, gst_percentage, gst, main_total,
-      notes, adminnotes, annotation_data,
+      notes, adminnotes, payment_notes, annotation_data,
       easy_plug_notes, controller_notes,
     } = req.body;
 
@@ -311,6 +316,7 @@ export const add_quote_process = async (req, res) => {
       main_total: main_total || 0,
       notes: notes || "",
       adminnotes: adminnotes || "",
+      payment_notes: payment_notes || "",
       customer_visible: "yes",
       status: 1,
       warranty_version: "new",
@@ -622,7 +628,7 @@ export const edit_quote_process = async (req, res) => {
       product_data, custom_product_data,
       total_controller_price, total_feet_price,
       discount_percentage, gst_percentage, gst, main_total,
-      notes, adminnotes, annotation_data,
+      notes, adminnotes, payment_notes, annotation_data,
       easy_plug_notes, controller_notes,
       discount_excludes_controller,
     } = req.body;
@@ -661,6 +667,7 @@ export const edit_quote_process = async (req, res) => {
       main_total: main_total || 0,
       notes: notes || "",
       adminnotes: adminnotes || "",
+      payment_notes: payment_notes || "",
       customer_visible: "yes",
       discount_excludes_controller: discount_excludes_controller === "1" ? 1 : 0,
     };

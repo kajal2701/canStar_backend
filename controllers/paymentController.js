@@ -255,3 +255,60 @@ export const manage_invoice = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// GET /payment/pending_payments?user_id=X&role=Y&search=Z
+export const get_pending_payments = async (req, res) => {
+  try {
+    const { user_id, role, search } = req.query;
+
+    let query = `
+      SELECT 
+        quote_tbl.quote_id,
+        quote_tbl.quote_no,
+        CONCAT(quote_tbl.fname, ' ', quote_tbl.lname) AS customer_name,
+        quote_tbl.email,
+        quote_tbl.phone,
+        quote_tbl.payment_notes,
+        quote_tbl.main_total,
+        quote_tbl.created_at AS quote_created_at,
+        CONCAT(user_tbl.fname, ' ', user_tbl.lname) AS salesman,
+        quote_payment.payment_id,
+        quote_payment.part_payment_amount,
+        quote_payment.pending_payment_amount,
+        COALESCE(SUM(CAST(NULLIF(online_payment_details.amount, '') AS DECIMAL(10,2))), 0) AS total_paid,
+        MAX(online_payment_details.created_at) AS last_payment_date
+      FROM quote_payment
+      JOIN quote_tbl ON quote_tbl.quote_id = quote_payment.quote_id
+      LEFT JOIN user_tbl ON user_tbl.user_id = quote_tbl.user_id
+      INNER JOIN online_payment_details ON online_payment_details.quote_id = quote_payment.quote_id
+      WHERE CAST(NULLIF(quote_payment.pending_payment_amount, '') AS DECIMAL(10,2)) > 0
+        AND quote_tbl.status != 5
+    `;
+    const params = [];
+
+    if (role && role != 1) {
+      query += " AND user_tbl.user_id = ?";
+      params.push(user_id);
+    }
+
+    if (search) {
+      query += ` AND (
+        quote_tbl.quote_no LIKE ? OR
+        quote_tbl.fname LIKE ? OR
+        quote_tbl.lname LIKE ? OR
+        quote_tbl.email LIKE ? OR
+        quote_tbl.phone LIKE ? OR
+        CONCAT(user_tbl.fname, ' ', user_tbl.lname) LIKE ?
+      )`;
+      const s = `%${search}%`;
+      params.push(s, s, s, s, s, s);
+    }
+
+    query += " GROUP BY quote_payment.payment_id, quote_tbl.quote_id HAVING total_paid > 0 ORDER BY quote_tbl.quote_id DESC";
+
+    const [rows] = await pool.query(query, params);
+    return res.status(200).json({ success: true, data: rows });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};

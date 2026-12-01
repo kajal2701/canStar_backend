@@ -19,6 +19,7 @@ const upload = multer({ storage }).single("etransfer_screenshot");
 
 import {
   manage_invoice,
+  get_pending_payments,
   processPayment,
   processPaymentfinal,
 } from "../controllers/paymentController.js";
@@ -26,6 +27,7 @@ import {
 const router = express.Router();
 
 router.get("/manage_invoice", manage_invoice);
+router.get("/pending_payments", get_pending_payments);
 router.post("/processPayment", upload, processPayment);
 router.post("/processPaymentfinal", upload, processPaymentfinal);
 
