@@ -3,6 +3,7 @@ import { sendPaymentReceiveAdmin } from "../utils/emailHelper.js";
 import { monerisPurchase } from "../utils/moneris.js";
 
 const now = () => new Date().toISOString().slice(0, 19).replace("T", " ");
+const today = () => new Date().toISOString().slice(0, 10);
 
 // Charge the card through Moneris; throws with the bank's message if not approved
 // Body fields used: cc_number, cc_expiry (MMYY), cc_cvv
@@ -262,7 +263,7 @@ export const get_pending_payments = async (req, res) => {
     const { user_id, role, search } = req.query;
 
     let query = `
-      SELECT 
+      SELECT
         quote_tbl.quote_id,
         quote_tbl.quote_no,
         CONCAT(quote_tbl.fname, ' ', quote_tbl.lname) AS customer_name,
@@ -271,20 +272,20 @@ export const get_pending_payments = async (req, res) => {
         quote_tbl.payment_notes,
         quote_tbl.main_total,
         quote_tbl.created_at AS quote_created_at,
+        quote_tbl.installation_date,
         CONCAT(user_tbl.fname, ' ', user_tbl.lname) AS salesman,
-        quote_payment.payment_id,
-        quote_payment.part_payment_amount,
-        quote_payment.pending_payment_amount,
-        COALESCE(SUM(CAST(NULLIF(online_payment_details.amount, '') AS DECIMAL(10,2))), 0) AS total_paid,
-        MAX(online_payment_details.created_at) AS last_payment_date
-      FROM quote_payment
-      JOIN quote_tbl ON quote_tbl.quote_id = quote_payment.quote_id
-      LEFT JOIN user_tbl ON user_tbl.user_id = quote_tbl.user_id
-      INNER JOIN online_payment_details ON online_payment_details.quote_id = quote_payment.quote_id
-      WHERE CAST(NULLIF(quote_payment.pending_payment_amount, '') AS DECIMAL(10,2)) > 0
-        AND quote_tbl.status != 5
+        (SELECT GROUP_CONCAT(CONCAT(fname, ' ', lname) SEPARATOR ', ')
+           FROM user_tbl
+           WHERE JSON_CONTAINS(quote_tbl.installer_id, JSON_QUOTE(CAST(user_tbl.user_id AS CHAR)))
+        ) AS installer_name
+      FROM quote_tbl
+      JOIN user_tbl ON user_tbl.user_id = quote_tbl.user_id
+      WHERE quote_tbl.status = 3
+        AND quote_tbl.installation_date IS NOT NULL
+        AND quote_tbl.installation_date != ''
+        AND quote_tbl.installation_date < ?
     `;
-    const params = [];
+    const params = [today()];
 
     if (role && role != 1) {
       query += " AND user_tbl.user_id = ?";
@@ -304,10 +305,77 @@ export const get_pending_payments = async (req, res) => {
       params.push(s, s, s, s, s, s);
     }
 
-    query += " GROUP BY quote_payment.payment_id, quote_tbl.quote_id HAVING total_paid > 0 ORDER BY quote_tbl.quote_id DESC";
+    query += " ORDER BY quote_tbl.installation_date DESC";
 
-    const [rows] = await pool.query(query, params);
-    return res.status(200).json({ success: true, data: rows });
+    const [pastQuotes] = await pool.query(query, params);
+
+    let pendingPaymentQuotes = [];
+
+    // Fetch payment details only for quotes whose payment is pending
+    if (pastQuotes.length > 0) {
+      const quoteIds = pastQuotes.map((q) => q.quote_id);
+
+      const [payments] = await pool.query(
+        `
+        SELECT quote_payment.*,
+          online_payment_details.etransfer_image,
+          online_payment_details.payment_method,
+          online_payment_details.amount AS online_amount,
+          online_payment_details.created_at AS online_created_at,
+          online_payment_details.status AS payment_status
+        FROM quote_payment
+        LEFT JOIN online_payment_details
+          ON online_payment_details.payment_id = quote_payment.payment_id
+        WHERE quote_payment.quote_id IN (?)
+          AND (
+            quote_payment.status != 1
+            OR quote_payment.status IS NULL
+            OR CAST(NULLIF(quote_payment.pending_payment_amount, '') AS DECIMAL(10,2)) > 0
+            OR online_payment_details.status = 0
+          )
+        `,
+        [quoteIds]
+      );
+
+      const paymentsByQuote = {};
+      for (const p of payments) {
+        (paymentsByQuote[p.quote_id] ||= []).push(p);
+      }
+
+      pendingPaymentQuotes = pastQuotes
+        .filter((quote) => paymentsByQuote[quote.quote_id]?.length > 0)
+        .map((quote) => {
+          const quotePayments = paymentsByQuote[quote.quote_id];
+          const totalPaid = quotePayments.reduce(
+            (sum, p) => sum + (parseFloat(p.online_amount) || 0),
+            0
+          );
+          const lastPaymentDate = quotePayments.reduce((latest, p) => {
+            if (!p.online_created_at) return latest;
+            return !latest || new Date(p.online_created_at) > new Date(latest)
+              ? p.online_created_at
+              : latest;
+          }, null);
+
+          const rawPending = quotePayments[0]?.pending_payment_amount;
+          const pendingAmount =
+            rawPending !== undefined && rawPending !== null && rawPending !== ""
+              ? rawPending
+              : Math.max(0, (parseFloat(quote.main_total) || 0) - totalPaid).toFixed(2);
+
+          return {
+            ...quote,
+            payment_id: quotePayments[0]?.payment_id ?? null,
+            part_payment_amount: quotePayments[0]?.part_payment_amount ?? null,
+            pending_payment_amount: pendingAmount,
+            total_paid: totalPaid.toFixed(2),
+            last_payment_date: lastPaymentDate,
+            payment_details: quotePayments,
+          };
+        });
+    }
+
+    return res.status(200).json({ success: true, data: pendingPaymentQuotes });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
